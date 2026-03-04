@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>個人資料保護法互動問答遊戲 - 雲端版</title>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    
+    <!-- Firebase SDKs -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, getDoc, collection, onSnapshot, query } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        window.FirebaseOps = { initializeApp, getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged, getFirestore, doc, setDoc, getDoc, collection, onSnapshot, query };
+    </script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&display=swap');
+        body { font-family: 'Noto Sans TC', sans-serif; }
+        .animate-pop { animation: pop 0.3s ease-out; }
+        @keyframes pop {
+            0% { transform: scale(0.95); opacity: 0; }
+            100% { transform: scale(1); opacity: 1; }
+        }
+    </style>
+</head>
+<body class="bg-slate-50">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useMemo } = React;
+
+        // 預設教師密碼
+        const TEACHER_PASSWORD = "1234";
+
+        const QUESTIONS = [
+            { id: 1, type: 'boolean', question: '個人資料保護法的立法目的是為了規範個資之蒐集、處理及利用，以避免人格權受侵害。', answer: true },
+            { id: 2, type: 'boolean', question: '從法律觀點來看，剛出生而取得民事主體資格的人稱為「自然人」。', answer: false },
+            { id: 3, type: 'choice', question: '下列何者屬於「法人」？', options: ['李小明同學', '內政部政府機關', '王大夫醫生', '出生滿一年的嬰兒'], answer: 1 },
+            { id: 4, type: 'boolean', question: '根據課本第 138 頁，雖然「學號」與「電子郵件」是間接識別資料，但它們同樣受到個資法的保護。', answer: true },
+            { id: 5, type: 'choice', question: '下列何者屬於「特種個資（敏感個資）」，除另有規定外不得任意蒐集？', options: ['聯絡方式', '職業與教育', '病歷與基因', '財務情況'], answer: 2 },
+            { id: 6, type: 'boolean', question: '公務機關執行業務需要運用個資時，不需要依據任何法令規定。', answer: false },
+            { id: 7, type: 'choice', question: '蒐集單位告知當事人事項時，下列何者「不屬於」法定必須告知的內容？', options: ['蒐集目的', '利用期間與地區', '蒐集者家屬的電話', '當事人可對個資行使的權利'], answer: 2 },
+            { id: 8, type: 'choice', question: '當事人對於自己的個資，可以向蒐集單位要求行使哪項權利？', options: ['請求刪除', '製給複製本', '要求查詢不屬於自己的資料', '禁止政府執行所有公務'], answer: 0 },
+            { id: 9, type: 'boolean', question: '在銀行開戶時，銀行要求填寫個人聯絡資料，這屬於合理利用的範圍。', answer: true },
+            { id: 10, type: 'boolean', question: '進行普通的問卷調查時，強烈要求填寫「身分證統一編號」是完全合理的。', answer: false },
+            { id: 11, type: 'boolean', question: '當參加的活動結束後，當事人有權要求主辦單位刪除其先前提供的報名個資。', answer: true },
+            { id: 12, type: 'choice', question: '在社群媒體指名道姓公開他人的電子郵件並叫大家寄信騷擾，這種行為：', options: ['是展現言論自由', '屬於合理利用個資', '違反個資法且侵害人格權', '因為是公開資料長'], answer: 2 },
+            { id: 13, type: 'choice', question: '下列何者是屬於「直接」識別個人之資料？', options: ['指紋', '會員編號', '學號', 'IP 位址'], answer: 0 },
+            { id: 14, type: 'choice', question: '根據課本第 139 頁，蒐集單位在利用個資前，必須告知當事人的事項包含下列何者？', options: ['利用的地區、對象及方式', '蒐集者的出生年月日', '蒐集單位的財務報表', '該單位所有員工的姓名'], answer: 0 },
+            { id: 15, type: 'boolean', question: '根據課本 140 頁練習，商店在辦理會員資料時，只要「口頭詢問」而不需要告知目的或取得同意，這是不合理的行為。', answer: true }
+        ];
+
+        const App = () => {
+            const [db, setDb] = useState(null);
+            const [user, setUser] = useState(null);
+            const [appId, setAppId] = useState('default-quiz');
+            
+            const [view, setView] = useState('login'); // login, quiz, result, teacher
+            const [userInfo, setUserInfo] = useState({ id: '', name: '', mode: 'pre' });
+            const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
+            const [userAnswers, setUserAnswers] = useState([]);
+            const [currentScore, setCurrentScore] = useState(null);
+            const [cloudRecord, setCloudRecord] = useState(null);
+            const [allResults, setAllResults] = useState([]);
+            const [isLoading, setIsLoading] = useState(false);
+
+            // 1. 初始化 Firebase
+            useEffect(() => {
+                const initFirebase = async () => {
+                    const { initializeApp, getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged, getFirestore } = window.FirebaseOps;
+                    
+                    const firebaseConfig = JSON.parse(__firebase_config);
+                    const app = initializeApp(firebaseConfig);
+                    const auth = getAuth(app);
+                    const firestore = getFirestore(app);
+                    const id = typeof __app_id !== 'undefined' ? __app_id : 'quiz-app';
+                    
+                    setDb(firestore);
+                    setAppId(id);
+
+                    // Auth
+                    if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                        await signInWithCustomToken(auth, __initial_auth_token);
+                    } else {
+                        await signInAnonymously(auth);
+                    }
+                    onAuthStateChanged(auth, setUser);
+                };
+                initFirebase();
+            }, []);
+
+            // 2. 教師後台監聽
+            useEffect(() => {
+                if (!db || !user || view !== 'teacher') return;
+                const { collection, onSnapshot, query } = window.FirebaseOps;
+                const resultsRef = collection(db, 'artifacts', appId, 'public', 'data', 'quiz_results');
+                const unsubscribe = onSnapshot(resultsRef, (snapshot) => {
+                    const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                    setAllResults(data);
+                }, (err) => console.error("Firestore Error:", err));
+                return () => unsubscribe();
+            }, [db, user, view, appId]);
+
+            // 3. Lucide 圖標渲染處理
+            useEffect(() => {
+                if (typeof lucide !== 'undefined') {
+                    lucide.createIcons();
+                }
+            }, [view]);
+
+            const handleStart = async (e) => {
+                e.preventDefault();
+                if (!userInfo.id || !userInfo.name || !db || !user) return;
+                
+                setIsLoading(true);
+                const { doc, getDoc } = window.FirebaseOps;
+                const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'quiz_results', userInfo.id);
+                
+                try {
+                    const docSnap = await getDoc(docRef);
+                    if (docSnap.exists()) {
+                        setCloudRecord(docSnap.data());
+                    } else {
+                        setCloudRecord(null);
+                    }
+                    setCurrentQuestionIndex(0);
+                    setUserAnswers([]);
+                    setView('quiz');
+                } catch (err) {
+                    console.error(err);
+                } finally {
+                    setIsLoading(false);
+                }
+            };
+
+            const handleAnswer = async (answer) => {
+                const newAnswers = [...userAnswers, { isCorrect: answer === QUESTIONS[currentQuestionIndex].answer }];
+                setUserAnswers(newAnswers);
+
+                if (currentQuestionIndex < QUESTIONS.length - 1) {
+                    setCurrentQuestionIndex(currentQuestionIndex + 1);
+                } else {
+                    const correctCount = newAnswers.filter(a => a.isCorrect).length;
+                    const resultData = { correct: correctCount, incorrect: QUESTIONS.length - correctCount };
+                    setCurrentScore(resultData);
+                    
+                    // 儲存到雲端
+                    const { doc, setDoc } = window.FirebaseOps;
+                    const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'quiz_results', userInfo.id);
+                    
+                    const updatePayload = {
+                        studentId: userInfo.id,
+                        studentName: userInfo.name,
+                        lastUpdated: new Date().toISOString()
+                    };
+
+                    if (userInfo.mode === 'pre') {
+                        updatePayload.preScore = correctCount;
+                    } else {
+                        updatePayload.postScore = correctCount;
+                    }
+
+                    await setDoc(docRef, updatePayload, { merge: true });
+                    
+                    // 更新本地 cloudRecord 以便立即對比
+                    const freshSnap = await window.FirebaseOps.getDoc(docRef);
+                    setCloudRecord(freshSnap.data());
+                    
+                    setView('result');
+                }
+            };
+
+            const openTeacherView = () => {
+                const pw = prompt("請輸入管理員密碼：");
+                if (pw === TEACHER_PASSWORD) setView('teacher');
+                else if (pw !== null) alert("密碼錯誤！");
+            };
+
+            // 渲染視圖
+            if (view === 'login') {
+                return (
+                    <div className="min-h-screen flex items-center justify-center p-4">
+                        <div className="max-w-md w-full bg-white rounded-3xl shadow-xl border border-slate-100 overflow-hidden animate-pop relative">
+                            <button onClick={openTeacherView} className="absolute top-4 right-4 text-white/50 hover:text-white transition-colors">
+                                <i data-lucide="settings"></i>
+                            </button>
+                            <div className="bg-indigo-600 p-8 text-white text-center">
+                                <h1 className="text-2xl font-bold">個人資料保護法</h1>
+                                <p className="opacity-80 mt-1">互動問答遊戲 (雲端版)</p>
+                            </div>
+                            <form onSubmit={handleStart} className="p-8 space-y-6">
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-400 mb-1 uppercase tracking-widest">Student ID</label>
+                                    <input required placeholder="輸入學號" className="w-full p-4 bg-slate-50 border rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none" value={userInfo.id} onChange={e => setUserInfo({...userInfo, id: e.target.value})} />
+                                </div>
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-400 mb-1 uppercase tracking-widest">Name</label>
+                                    <input required placeholder="輸入姓名" className="w-full p-4 bg-slate-50 border rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none" value={userInfo.name} onChange={e => setUserInfo({...userInfo, name: e.target.value})} />
+                                </div>
+                                <div className="grid grid-cols-2 gap-4">
+                                    <button type="button" onClick={() => setUserInfo({...userInfo, mode: 'pre'})} className={`p-4 rounded-xl border-2 transition-all ${userInfo.mode === 'pre' ? 'border-indigo-600 bg-indigo-50 text-indigo-700 font-bold' : 'border-slate-100 text-slate-400'}`}>課前測驗</button>
+                                    <button type="button" onClick={() => setUserInfo({...userInfo, mode: 'post'})} className={`p-4 rounded-xl border-2 transition-all ${userInfo.mode === 'post' ? 'border-indigo-600 bg-indigo-50 text-indigo-700 font-bold' : 'border-slate-100 text-slate-400'}`}>課後測驗</button>
+                                </div>
+                                <button type="submit" disabled={isLoading} className="w-full bg-indigo-600 text-white py-4 rounded-xl font-bold shadow-lg hover:bg-indigo-700 disabled:bg-slate-300">
+                                    {isLoading ? "載入中..." : "開始測驗"}
+                                </button>
+                            </form>
+                        </div>
+                    </div>
+                );
+            }
+
+            if (view === 'quiz') {
+                const q = QUESTIONS[currentQuestionIndex];
+                return (
+                    <div className="min-h-screen p-4 md:p-8 flex flex-col items-center">
+                        <div className="max-w-2xl w-full animate-pop">
+                            <div className="flex justify-between items-end mb-4">
+                                <h2 className="text-xl font-bold text-slate-800 tracking-tight">題號 {currentQuestionIndex + 1} / {QUESTIONS.length}</h2>
+                                <span className="text-sm font-bold px-3 py-1 bg-indigo-100 text-indigo-700 rounded-full">{userInfo.mode === 'pre' ? '課前' : '課後'}</span>
+                            </div>
+                            <div className="w-full h-2 bg-slate-200 rounded-full mb-8 overflow-hidden shadow-inner">
+                                <div className="h-full bg-indigo-600 transition-all duration-500" style={{ width: `${((currentQuestionIndex + 1) / QUESTIONS.length) * 100}%` }}></div>
+                            </div>
+                            <div className="bg-white rounded-[2rem] p-8 md:p-12 mb-8 shadow-sm border border-slate-100 text-center min-h-[250px] flex items-center justify-center">
+                                <p className="text-xl md:text-2xl font-medium text-slate-800 leading-relaxed">{q.question}</p>
+                            </div>
+                            <div className="space-y-4">
+                                {q.type === 'boolean' ? (
+                                    <div className="grid grid-cols-2 gap-6">
+                                        <button onClick={() => handleAnswer(true)} className="bg-white p-8 rounded-3xl border-2 border-slate-100 hover:border-emerald-500 hover:bg-emerald-50 text-5xl shadow-sm transition-all transform active:scale-95">⭕</button>
+                                        <button onClick={() => handleAnswer(false)} className="bg-white p-8 rounded-3xl border-2 border-slate-100 hover:border-rose-500 hover:bg-rose-50 text-5xl shadow-sm transition-all transform active:scale-95">❌</button>
+                                    </div>
+                                ) : (
+                                    q.options.map((opt, i) => (
+                                        <button key={i} onClick={() => handleAnswer(i)} className="w-full bg-white p-5 rounded-2xl border-2 border-slate-100 hover:border-indigo-500 hover:bg-indigo-50 text-left flex items-center gap-4 shadow-sm group transition-all transform active:scale-95">
+                                            <div className="w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center font-bold text-slate-400 group-hover:bg-indigo-600 group-hover:text-white transition-colors">{String.fromCharCode(65+i)}</div>
+                                            <span className="text-slate-700 font-medium">{opt}</span>
+                                        </button>
+                                    ))
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                );
+            }
+
+            if (view === 'result') {
+                const pre = cloudRecord?.preScore;
+                const post = cloudRecord?.postScore;
+                const isPost = userInfo.mode === 'post';
+
+                return (
+                    <div className="min-h-screen flex items-center justify-center p-4">
+                        <div className="max-w-lg w-full bg-white rounded-[2.5rem] shadow-2xl overflow-hidden animate-pop">
+                            <div className="bg-indigo-600 p-10 text-white text-center">
+                                <div className="inline-flex p-3 bg-white/20 rounded-full mb-4">
+                                    <i data-lucide="award" className="w-8 h-8"></i>
+                                </div>
+                                <h2 className="text-2xl font-bold tracking-tight">測驗完成！成績已自動上傳</h2>
+                                <p className="opacity-80 mt-1">{userInfo.name} 同學 (學號：{userInfo.id})</p>
+                            </div>
+                            <div className="p-8 space-y-8">
+                                <div className="grid grid-cols-2 gap-4">
+                                    <div className="bg-emerald-50 p-6 rounded-3xl text-center border border-emerald-100">
+                                        <p className="text-emerald-600 font-bold text-sm mb-1 uppercase tracking-widest">Correct</p>
+                                        <p className="text-4xl font-black text-emerald-700">{currentScore.correct}</p>
+                                    </div>
+                                    <div className="bg-rose-50 p-6 rounded-3xl text-center border border-rose-100">
+                                        <p className="text-rose-600 font-bold text-sm mb-1 uppercase tracking-widest">Wrong</p>
+                                        <p className="text-4xl font-black text-rose-700">{currentScore.incorrect}</p>
+                                    </div>
+                                </div>
+                                
+                                {isPost && pre !== undefined && (
+                                    <div className="bg-amber-50 p-8 rounded-3xl border border-amber-100 text-center relative overflow-hidden">
+                                        <h3 className="font-black text-amber-800 mb-4 text-lg">📊 學習成長分析</h3>
+                                        <div className="flex justify-center items-center gap-6 mb-6">
+                                            <div className="text-center">
+                                                <p className="text-xs text-amber-600 font-bold uppercase mb-1">課前</p>
+                                                <p className="text-2xl font-bold text-slate-400">{pre}</p>
+                                            </div>
+                                            <div className="h-10 w-px bg-amber-200" />
+                                            <div className="text-center">
+                                                <p className="text-xs text-amber-600 font-bold uppercase mb-1">課後</p>
+                                                <p className="text-3xl font-black text-indigo-600">{currentScore.correct}</p>
+                                            </div>
+                                        </div>
+                                        <p className="text-amber-900 font-medium leading-relaxed">
+                                            {currentScore.correct > pre 
+                                                ? `太棒了！你進步了 ${currentScore.correct - pre} 題。這證明你的努力沒有白費，你對個資法的理解更上一層樓了！✨`
+                                                : currentScore.correct === 15 
+                                                ? "滿分！你簡直是個資法小達人，未來的隱私守護者就是你！✨"
+                                                : "辛苦了！成績雖然持平或微降，但這是一個很好的檢視機會。加油，多看兩次課本 138 頁，下次一定會更好！💪"}
+                                        </p>
+                                    </div>
+                                )}
+
+                                <button onClick={() => setView('login')} className="w-full bg-slate-900 text-white py-4 rounded-2xl font-bold shadow-lg transition-transform active:scale-95">返回首頁</button>
+                            </div>
+                        </div>
+                    </div>
+                );
+            }
+
+            if (view === 'teacher') {
+                return (
+                    <div className="min-h-screen p-4 md:p-8 bg-slate-100">
+                        <div className="max-w-5xl mx-auto bg-white rounded-3xl shadow-xl overflow-hidden border border-slate-200">
+                            <div className="bg-slate-800 p-6 text-white flex justify-between items-center">
+                                <div>
+                                    <h2 className="text-xl font-bold">教師管理後台 - 成績總表</h2>
+                                    <p className="text-slate-400 text-sm">即時收集全班施測數據</p>
+                                </div>
+                                <button onClick={() => setView('login')} className="px-4 py-2 bg-slate-700 hover:bg-slate-600 rounded-lg text-sm font-bold transition-colors">退出管理</button>
+                            </div>
+                            <div className="p-6 overflow-x-auto">
+                                <table className="w-full text-left border-collapse">
+                                    <thead>
+                                        <tr className="border-b-2 border-slate-100">
+                                            <th className="py-4 px-4 font-bold text-slate-400 text-xs uppercase">學號</th>
+                                            <th className="py-4 px-4 font-bold text-slate-400 text-xs uppercase">姓名</th>
+                                            <th className="py-4 px-4 font-bold text-slate-400 text-xs uppercase text-center">課前得分</th>
+                                            <th className="py-4 px-4 font-bold text-slate-400 text-xs uppercase text-center">課後得分</th>
+                                            <th className="py-4 px-4 font-bold text-slate-400 text-xs uppercase text-center">進步幅度</th>
+                                            <th className="py-4 px-4 font-bold text-slate-400 text-xs uppercase text-right">最後更新</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-50">
+                                        {allResults.length === 0 ? (
+                                            <tr><td colSpan="6" className="py-10 text-center text-slate-400">目前尚無施測紀錄</td></tr>
+                                        ) : (
+                                            allResults.map(res => {
+                                                const diff = (res.postScore !== undefined && res.preScore !== undefined) ? (res.postScore - res.preScore) : null;
+                                                return (
+                                                    <tr key={res.id} className="hover:bg-slate-50 transition-colors">
+                                                        <td className="py-4 px-4 font-mono text-sm text-slate-600">{res.studentId}</td>
+                                                        <td className="py-4 px-4 font-bold text-slate-800">{res.studentName}</td>
+                                                        <td className="py-4 px-4 text-center">
+                                                            <span className="px-3 py-1 bg-slate-100 rounded-full text-sm font-bold text-slate-500">{res.preScore ?? '-'}</span>
+                                                        </td>
+                                                        <td className="py-4 px-4 text-center">
+                                                            <span className={`px-3 py-1 rounded-full text-sm font-bold ${res.postScore !== undefined ? 'bg-indigo-100 text-indigo-700' : 'text-slate-300'}`}>{res.postScore ?? '-'}</span>
+                                                        </td>
+                                                        <td className="py-4 px-4 text-center">
+                                                            {diff !== null ? (
+                                                                <span className={`font-bold ${diff > 0 ? 'text-emerald-500' : diff < 0 ? 'text-rose-500' : 'text-slate-400'}`}>
+                                                                    {diff > 0 ? `+${diff}` : diff}
+                                                                </span>
+                                                            ) : '-'}
+                                                        </td>
+                                                        <td className="py-4 px-4 text-right text-xs text-slate-400">
+                                                            {res.lastUpdated ? new Date(res.lastUpdated).toLocaleString() : '-'}
+                                                        </td>
+                                                    </tr>
+                                                );
+                                            })
+                                        )}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                );
+            }
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
